@@ -1,0 +1,10 @@
+#!name=小熊油耗去广告
+#!desc=屏蔽小熊油耗 App 的自营推广：能耗频道轮播横幅（油价罗盘、VIP 月卡免费领）和小程序推荐。这两个推广接口只装广告内容、不含记账数据，拦掉不影响记油耗、看油价和账号同步。
+#!author=Rocky
+
+[Rule]
+URL-REGEX,^https?://www\.xiaoxiongyouhao\.com/api/zytg\.php,REJECT
+URL-REGEX,^https?://www\.xiaoxiongyouhao\.com/api/ntf\.php,REJECT
+
+[MITM]
+hostname = www.xiaoxiongyouhao.com
