@@ -3,7 +3,8 @@ import CoreLocation
 import Combine
 
 /// 定位与速度/航向/里程小计。
-/// 坐标为系统给出的 WGS-84（中国区 MapKit 显示时自带偏移处理，见 CoordinateTransform 注释）。
+/// location.coordinate 是 WGS-84。凡是往地图上画、发给高德、做偏航计算的，
+/// 先用 gcjCoordinate（转 GCJ-02）；蓝点跟随由 MKMapView 系统处理，不用手动转。
 final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var location: CLLocation?
     @Published private(set) var speedKmh: Double = 0
@@ -53,6 +54,11 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
     }
 
     var hasFix: Bool { location != nil }
+
+    /// 当前位置的 GCJ-02 坐标（地图显示/高德/偏航计算用）。无定位时为 nil。
+    var gcjCoordinate: CLLocationCoordinate2D? {
+        location.map { CoordinateTransform.wgs84ToGcj02($0.coordinate) }
+    }
 
     var headingText: String {
         guard courseDegrees >= 0 else { return "--" }

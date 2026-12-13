@@ -3,12 +3,16 @@ import CoreLocation
 
 /// WGS-84 ↔ GCJ-02 坐标转换。
 ///
-/// 背景：
-/// - CoreLocation 给出的是 WGS-84。
-/// - 高德 Web 服务接口（restapi.amap.com）收发的是 GCJ-02（火星坐标）。
-/// - 中国区 MapKit 底图实际按 GCJ-02 体系渲染，传入 WGS-84 坐标时系统会做相应处理，
-///   蓝点和标注能对齐；但把高德返回的 GCJ-02 路线点直接画到 MapKit 上会偏移几百米，
-///   所以高德路线点必须先转回 WGS-84 再画；发给高德的起终点/避让区则要先转成 GCJ-02。
+/// 坐标模型（中国区，务必按此约定，搞反会偏移几百米）：
+/// - MKMapView 显示坐标 = GCJ-02。所有画到地图上的东西（标注、路线折线、避让区圆、
+///   地图中心/搜索范围）都必须是 GCJ-02 才与底图对齐；蓝点由系统处理，不用管。
+/// - CLLocation 给的是 WGS-84 → 用于地图中心/跟随、路线起点、偏航计算、发给高德之前，
+///   先 wgs84ToGcj02。
+/// - MKLocalSearch 搜索结果坐标 = GCJ-02（地图坐标）→ 标注、目的地、发给高德都直接用，不转换。
+/// - 地图长按 convert 得到的坐标 = GCJ-02 → 避让区圆心直接存、直接画、直接拼 avoidpolygons。
+/// - 高德 Web 服务收发 = GCJ-02 → 起终点/避让区直接发，返回折线直接画。
+/// - MKDirections 的 source/destination 用 GCJ-02，返回折线 GCJ-02 直接画。
+/// - Open-Meteo 天气接口用 WGS-84（原始定位坐标直接发）。
 enum CoordinateTransform {
     private static let a: Double = 6378245.0
     private static let ee: Double = 0.00669342162296594323

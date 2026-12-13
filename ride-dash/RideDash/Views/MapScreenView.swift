@@ -6,6 +6,7 @@ struct SearchItem: Identifiable {
     let id = UUID()
     let name: String
     let subtitle: String
+    /// GCJ-02（MKLocalSearch 结果即地图坐标），标注/目的地/发高德都直接用。
     let coordinate: CLLocationCoordinate2D
 }
 
@@ -271,9 +272,10 @@ struct MapScreenView: View {
         guard !query.isEmpty else { return }
         let request = MKLocalSearch.Request()
         request.naturalLanguageQuery = query
-        if let loc = locationManager.location {
+        // 搜索范围中心是地图坐标，用 GCJ-02；搜索结果坐标本身也是 GCJ-02，直接用。
+        if let center = locationManager.gcjCoordinate {
             request.region = MKCoordinateRegion(
-                center: loc.coordinate,
+                center: center,
                 span: MKCoordinateSpan(latitudeDelta: 0.3, longitudeDelta: 0.3))
         }
         do {
@@ -299,7 +301,9 @@ struct MapScreenView: View {
     }
 
     private func plan() async {
-        guard let destination, let origin = locationManager.location?.coordinate else {
+        // 起点：定位 WGS-84 转 GCJ-02；目的地：搜索结果本就是 GCJ-02。
+        // RouteService 入参约定两者均为 GCJ-02。
+        guard let destination, let origin = locationManager.gcjCoordinate else {
             statusText = "还没有定位，稍等再规划"
             return
         }
@@ -332,8 +336,10 @@ struct MapScreenView: View {
     private func checkDeviation(location: CLLocation?) {
         guard isNavigating, let location, let route, !replanInFlight else { return }
         guard Date().timeIntervalSince(lastReplanTime) > 30 else { return }
+        // 路线是 GCJ-02，定位先转 GCJ-02 再算距离，两边同系。
+        let gcj = CoordinateTransform.wgs84ToGcj02(location.coordinate)
         let distance = RouteService.distanceToRoute(
-            location: location.coordinate, route: route.coordinates)
+            location: gcj, route: route.coordinates)
         if distance > 80 {
             replanInFlight = true
             statusText = "已偏航，正在重新规划…"
@@ -465,6 +471,7 @@ struct MapViewRepresentable: UIViewRepresentable {
         @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
             guard gesture.state == .began, let map = mapView else { return }
             let point = gesture.location(in: map)
+            // convert 得到的是 GCJ-02 地图坐标，避让区圆心直接存，不转换。
             let coord = map.convert(point, toCoordinateFrom: map)
             parent.onLongPress(coord)
         }
@@ -491,6 +498,7 @@ struct MapViewRepresentable: UIViewRepresentable {
             map.removeOverlays(map.overlays)
             map.removeAnnotations(map.annotations.filter { !($0 is MKUserLocation) })
 
+            // 以下 route / destination / zone.center 均为 GCJ-02，与底图同系，直接画。
             for zone in zones {
                 let circle = MKCircle(center: zone.center, radius: zone.radiusMeters)
                 circle.title = zone.isEnabled ? "zone-on" : "zone-off"

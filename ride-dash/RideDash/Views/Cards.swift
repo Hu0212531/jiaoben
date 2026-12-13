@@ -52,7 +52,7 @@ struct WeatherCard: View {
                             Text("\(Int(snap.temperature.rounded()))°  \(snap.conditionText)")
                                 .font(.system(size: 38, weight: .bold, design: .rounded))
                                 .foregroundColor(.white)
-                            Text("更新于 \(snap.fetchedAt, format: .dateTime.hour().minute())\(weatherService.lastError != nil ? "（更新失败，显示上次数据）" : "")")
+                            Text("更新于 \(snap.fetchedAt, format: .dateTime.hour().minute()) · \(snap.sourceText)\(weatherService.lastError != nil ? "（更新失败，显示上次数据）" : "")")
                                 .font(.system(size: 15))
                                 .foregroundColor(.gray)
                         }

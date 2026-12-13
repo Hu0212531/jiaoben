@@ -3,7 +3,7 @@ import CoreLocation
 import MapKit
 
 struct RouteResult {
-    /// WGS-84 坐标串，可直接画到 MapKit 上。
+    /// GCJ-02 坐标串（地图显示坐标），可直接画到 MKMapView 上与底图对齐。
     let coordinates: [CLLocationCoordinate2D]
     let distanceMeters: Double
     let durationSeconds: Double
@@ -37,6 +37,10 @@ enum RouteError: LocalizedError {
 
 /// 路线规划：优先高德 Web 服务驾车接口（支持 avoidpolygons 避让多边形），
 /// 没填 Key 或接口失败时回退 MapKit MKDirections（不支持避让区）。
+///
+/// 坐标约定：origin / destination 入参均为 GCJ-02（地图显示坐标）。
+/// 调用方负责把 CLLocation 的 WGS-84 定位先转 GCJ-02；搜索结果坐标本身就是 GCJ-02。
+/// 返回的 RouteResult.coordinates 也是 GCJ-02，直接画、直接做偏航计算。
 enum RouteService {
 
     static func planRoute(from origin: CLLocationCoordinate2D,
@@ -60,19 +64,17 @@ enum RouteService {
 
     // MARK: - 高德驾车接口
     // 文档：restapi.amap.com/v3/direction/driving
-    // 坐标 GCJ-02；avoidpolygons 最多 32 个多边形，点间 ; 分隔、多边形间 | 分隔。
+    // 入参 origin/destination 已是 GCJ-02，直接发；avoidpolygons 最多 32 个多边形，
+    // 点间 ; 分隔、多边形间 | 分隔。返回折线也是 GCJ-02，直接画，不要转换。
 
     private static func amapRoute(from origin: CLLocationCoordinate2D,
                                   to destination: CLLocationCoordinate2D,
                                   avoidPolygons: String?,
                                   key: String) async throws -> RouteResult {
-        let o = CoordinateTransform.wgs84ToGcj02(origin)
-        let d = CoordinateTransform.wgs84ToGcj02(destination)
-
         var query: [(String, String)] = [
             ("key", key),
-            ("origin", String(format: "%.6f,%.6f", o.longitude, o.latitude)),
-            ("destination", String(format: "%.6f,%.6f", d.longitude, d.latitude)),
+            ("origin", String(format: "%.6f,%.6f", origin.longitude, origin.latitude)),
+            ("destination", String(format: "%.6f,%.6f", destination.longitude, destination.latitude)),
             ("extensions", "all"),
             ("strategy", "0")
         ]
@@ -103,14 +105,14 @@ enum RouteService {
                 let parts = pair.split(separator: ",")
                 guard parts.count == 2,
                       let lng = Double(parts[0]), let lat = Double(parts[1]) else { continue }
-                let wgs = CoordinateTransform.gcj02ToWgs84(
-                    CLLocationCoordinate2D(latitude: lat, longitude: lng))
+                // 高德折线是 GCJ-02，与地图显示坐标一致，直接用。
+                let coord = CLLocationCoordinate2D(latitude: lat, longitude: lng)
                 if let last = coords.last,
-                   abs(last.latitude - wgs.latitude) < 1e-7,
-                   abs(last.longitude - wgs.longitude) < 1e-7 {
+                   abs(last.latitude - coord.latitude) < 1e-7,
+                   abs(last.longitude - coord.longitude) < 1e-7 {
                     continue
                 }
-                coords.append(wgs)
+                coords.append(coord)
             }
         }
         guard coords.count >= 2 else { throw RouteError.noRoute }
@@ -132,6 +134,7 @@ enum RouteService {
     }
 
     // MARK: - MapKit 回退
+    // source/destination 用 GCJ-02（地图坐标），返回折线 GCJ-02 直接画。
 
     private static func mapKitRoute(from origin: CLLocationCoordinate2D,
                                     to destination: CLLocationCoordinate2D) async throws -> RouteResult {
@@ -157,6 +160,7 @@ enum RouteService {
     // MARK: - 偏航检测
 
     /// 当前位置到路线折线的最短距离（米）。用局部等距投影近似，足够偏航判定。
+    /// 约定：location 与 route 均为 GCJ-02（调用方把定位转好再传）。
     static func distanceToRoute(location: CLLocationCoordinate2D,
                                 route: [CLLocationCoordinate2D]) -> Double {
         guard route.count >= 2 else { return .greatestFiniteMagnitude }

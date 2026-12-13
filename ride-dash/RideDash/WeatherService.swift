@@ -17,11 +17,59 @@ struct WeatherSnapshot: Codable {
     let fetchedAt: Date
     let latitude: Double
     let longitude: Double
+    /// 高德实况天气中文（如「多云」）；有值时优先于 WMO 码映射显示。
+    var conditionOverride: String? = nil
+    /// 数据来源标注：「高德」或「Open-Meteo」。
+    var sourceText: String = "Open-Meteo"
+    /// 高德逆地理得到的城市/区县名（可选）。
+    var cityName: String? = nil
 
-    var conditionText: String { WeatherService.conditionText(code: weatherCode) }
+    var conditionText: String {
+        conditionOverride ?? WeatherService.conditionText(code: weatherCode)
+    }
+
+    // 兼容旧版缓存：新字段缺失时给默认值，不让整份缓存作废。
+    enum CodingKeys: String, CodingKey {
+        case temperature, weatherCode, isDay, hourly, fetchedAt
+        case latitude, longitude, conditionOverride, sourceText, cityName
+    }
+
+    init(temperature: Double, weatherCode: Int, isDay: Bool,
+         hourly: [HourForecast], fetchedAt: Date,
+         latitude: Double, longitude: Double,
+         conditionOverride: String? = nil,
+         sourceText: String = "Open-Meteo",
+         cityName: String? = nil) {
+        self.temperature = temperature
+        self.weatherCode = weatherCode
+        self.isDay = isDay
+        self.hourly = hourly
+        self.fetchedAt = fetchedAt
+        self.latitude = latitude
+        self.longitude = longitude
+        self.conditionOverride = conditionOverride
+        self.sourceText = sourceText
+        self.cityName = cityName
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        temperature = try c.decode(Double.self, forKey: .temperature)
+        weatherCode = try c.decode(Int.self, forKey: .weatherCode)
+        isDay = try c.decode(Bool.self, forKey: .isDay)
+        hourly = try c.decode([HourForecast].self, forKey: .hourly)
+        fetchedAt = try c.decode(Date.self, forKey: .fetchedAt)
+        latitude = try c.decode(Double.self, forKey: .latitude)
+        longitude = try c.decode(Double.self, forKey: .longitude)
+        conditionOverride = try c.decodeIfPresent(String.self, forKey: .conditionOverride)
+        sourceText = try c.decodeIfPresent(String.self, forKey: .sourceText) ?? "Open-Meteo"
+        cityName = try c.decodeIfPresent(String.self, forKey: .cityName)
+    }
 }
 
-/// 天气：Open-Meteo 免费接口，无需 Key。
+/// 天气：填了高德 Web 服务 Key 时，实况温度/状况用高德（更贴本地），
+/// 逐小时仍用 Open-Meteo（高德免费版只有实况+逐日，没有逐小时），两者合并；
+/// 无 Key 或高德失败时回退纯 Open-Meteo。Key 与路线规划共用设置里的同一个。
 /// 30 分钟缓存（或移动超过 5 公里）才重新请求；失败时保留上次数据，界面标注更新时间。
 @MainActor
 final class WeatherService: ObservableObject {
@@ -56,6 +104,69 @@ final class WeatherService: ObservableObject {
         isLoading = true
         defer { isLoading = false }
 
+        let amapKey = (UserDefaults.standard.string(forKey: "amapKey") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 高德实况与 Open-Meteo 并行拉，互不阻塞；任一成功都能出数据。
+        async let openMeteoTask = fetchOpenMeteo(location: location)
+        async let amapTask: AmapLive? = amapKey.isEmpty
+            ? nil
+            : fetchAmapLive(location: location, key: amapKey)
+        let openMeteo = await openMeteoTask
+        let amap = await amapTask
+
+        guard openMeteo != nil || amap != nil else {
+            // 两边都失败：保留上次数据，只记录错误供界面标注。
+            lastError = "天气更新失败"
+            return
+        }
+
+        let snap: WeatherSnapshot
+        if let amap {
+            // 实况温度/状况用高德；逐小时、昼夜、图标码尽量用 Open-Meteo。
+            snap = WeatherSnapshot(
+                temperature: amap.temperature,
+                weatherCode: openMeteo?.weatherCode ?? Self.weatherCode(forAmapText: amap.weather),
+                isDay: openMeteo?.isDay ?? Self.isDaytimeNow(),
+                hourly: openMeteo?.hourly ?? snapshot?.hourly ?? [],
+                fetchedAt: Date(),
+                latitude: location.coordinate.latitude,
+                longitude: location.coordinate.longitude,
+                conditionOverride: amap.weather,
+                sourceText: "高德",
+                cityName: amap.city
+            )
+        } else if let openMeteo {
+            snap = WeatherSnapshot(
+                temperature: openMeteo.temperature,
+                weatherCode: openMeteo.weatherCode,
+                isDay: openMeteo.isDay,
+                hourly: openMeteo.hourly,
+                fetchedAt: Date(),
+                latitude: location.coordinate.latitude,
+                longitude: location.coordinate.longitude,
+                sourceText: "Open-Meteo"
+            )
+        } else {
+            return // 上面 guard 已排除，满足编译器
+        }
+        snapshot = snap
+        lastError = nil
+        if let encoded = try? JSONEncoder().encode(snap) {
+            UserDefaults.standard.set(encoded, forKey: cacheKey)
+        }
+    }
+
+    // MARK: - Open-Meteo（WGS-84 原始定位坐标）
+
+    private struct OpenMeteoResult {
+        let temperature: Double
+        let weatherCode: Int
+        let isDay: Bool
+        let hourly: [HourForecast]
+    }
+
+    private func fetchOpenMeteo(location: CLLocation) async -> OpenMeteoResult? {
         var components = URLComponents(string: "https://api.open-meteo.com/v1/forecast")!
         components.queryItems = [
             URLQueryItem(name: "latitude", value: String(format: "%.4f", location.coordinate.latitude)),
@@ -65,14 +176,10 @@ final class WeatherService: ObservableObject {
             URLQueryItem(name: "forecast_hours", value: "8"),
             URLQueryItem(name: "timezone", value: "auto")
         ]
-        guard let url = components.url else { return }
-
+        guard let url = components.url else { return nil }
         do {
             let (data, response) = try await URLSession.shared.data(from: url)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                lastError = "天气接口返回异常"
-                return
-            }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
             let decoded = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
             var hours: [HourForecast] = []
             let times = decoded.hourly.time
@@ -82,24 +189,80 @@ final class WeatherService: ObservableObject {
                     ? decoded.hourly.precipitation_probability?[i] : nil
                 hours.append(HourForecast(time: times[i], temperature: temp, precipitationProbability: prob))
             }
-            let snap = WeatherSnapshot(
+            return OpenMeteoResult(
                 temperature: decoded.current.temperature_2m,
                 weatherCode: decoded.current.weather_code,
                 isDay: decoded.current.is_day == 1,
-                hourly: hours,
-                fetchedAt: Date(),
-                latitude: location.coordinate.latitude,
-                longitude: location.coordinate.longitude
-            )
-            snapshot = snap
-            lastError = nil
-            if let encoded = try? JSONEncoder().encode(snap) {
-                UserDefaults.standard.set(encoded, forKey: cacheKey)
-            }
+                hourly: hours)
         } catch {
-            // 失败保留上次数据，只记录错误供界面标注。
-            lastError = "天气更新失败"
+            return nil
         }
+    }
+
+    // MARK: - 高德实况天气
+    // 先逆地理编码拿 adcode（location 需 GCJ-02），再查 weatherInfo 实况。
+    // extensions=base 返回 lives 实况；extensions=all 只有逐日预报、没有实况温度，
+    // 所以实况走 base。免费版无逐小时，逐小时仍靠 Open-Meteo。
+
+    private struct AmapLive {
+        let temperature: Double
+        let weather: String
+        let city: String?
+    }
+
+    private func fetchAmapLive(location: CLLocation, key: String) async -> AmapLive? {
+        let gcj = CoordinateTransform.wgs84ToGcj02(location.coordinate)
+        let locParam = String(format: "%.6f,%.6f", gcj.longitude, gcj.latitude)
+
+        // 1) 逆地理编码 → adcode
+        var regeo = URLComponents(string: "https://restapi.amap.com/v3/geocode/regeo")!
+        regeo.queryItems = [
+            URLQueryItem(name: "location", value: locParam),
+            URLQueryItem(name: "key", value: key)
+        ]
+        guard let regeoURL = regeo.url,
+              let regeoData = try? await URLSession.shared.data(from: regeoURL).0,
+              let regeoDecoded = try? JSONDecoder().decode(AmapRegeoResponse.self, from: regeoData),
+              regeoDecoded.status == "1",
+              let adcode = regeoDecoded.regeocode?.addressComponent?.adcode,
+              !adcode.isEmpty
+        else { return nil }
+
+        // 2) 实况天气
+        var weather = URLComponents(string: "https://restapi.amap.com/v3/weather/weatherInfo")!
+        weather.queryItems = [
+            URLQueryItem(name: "city", value: adcode),
+            URLQueryItem(name: "extensions", value: "base"),
+            URLQueryItem(name: "key", value: key)
+        ]
+        guard let weatherURL = weather.url,
+              let weatherData = try? await URLSession.shared.data(from: weatherURL).0,
+              let decoded = try? JSONDecoder().decode(AmapWeatherResponse.self, from: weatherData),
+              decoded.status == "1",
+              let live = decoded.lives?.first,
+              let temp = Double(live.temperature ?? ""),
+              let text = live.weather, !text.isEmpty
+        else { return nil }
+
+        return AmapLive(temperature: temp, weather: text, city: live.city)
+    }
+
+    /// 高德天气中文 → 近似 WMO 码，仅用于选图标（Open-Meteo 不可用时）。
+    nonisolated static func weatherCode(forAmapText text: String) -> Int {
+        if text.contains("雷") { return 95 }
+        if text.contains("雪") { return 71 }
+        if text.contains("暴雨") || text.contains("大雨") { return 82 }
+        if text.contains("雨") { return 61 }
+        if text.contains("雾") || text.contains("霾") { return 45 }
+        if text.contains("阴") { return 3 }
+        if text.contains("多云") { return 2 }
+        if text.contains("晴") { return 0 }
+        return 2
+    }
+
+    nonisolated static func isDaytimeNow() -> Bool {
+        let hour = Calendar.current.component(.hour, from: Date())
+        return hour >= 6 && hour < 19
     }
 
     /// WMO weather code → 中文描述。
@@ -160,4 +323,25 @@ private struct OpenMeteoResponse: Decodable {
     }
     let current: Current
     let hourly: Hourly
+}
+
+private struct AmapRegeoResponse: Decodable {
+    let status: String?
+    let regeocode: Regeocode?
+    struct Regeocode: Decodable {
+        let addressComponent: AddressComponent?
+    }
+    struct AddressComponent: Decodable {
+        let adcode: String?
+    }
+}
+
+private struct AmapWeatherResponse: Decodable {
+    let status: String?
+    let lives: [Live]?
+    struct Live: Decodable {
+        let city: String?
+        let weather: String?
+        let temperature: String?
+    }
 }
