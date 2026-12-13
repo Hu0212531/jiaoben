@@ -1,0 +1,66 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["ride-dash/**", ".github/workflows/ride-dash.yml"]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Generate app icon
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 ride-dash/scripts/make_icon.py
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: cd ride-dash && xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -project ride-dash/RideDash.xcodeproj \
+            -scheme RideDash \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ride-dash/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package IPA
+        run: |
+          APP_PATH=$(find ride-dash/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          echo "App: $APP_PATH"
+          rm -rf Payload RideDash.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r RideDash.ipa Payload
+          ls -lh RideDash.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RideDash-ipa
+          path: RideDash.ipa
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build-{0}', github.run_number) }}
+          name: 骑行桌面 ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build {0}', github.run_number) }}
+          files: RideDash.ipa
+          generate_release_notes: true
