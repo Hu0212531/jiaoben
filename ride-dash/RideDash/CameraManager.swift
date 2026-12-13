@@ -208,6 +208,8 @@ final class CameraManager: NSObject, ObservableObject {
                 }
                 return
             }
+            // 上一段还没停完时重复 startRecording 会抛异常，快速连点启停时靠这句拦住。
+            guard !self.movieOutput.isRecording else { return }
             if !self.session.isRunning { self.session.startRunning() }
 
             // 每段开始时按当前界面方向写入文件方向；段内旋转不改，避免方向错乱。
@@ -222,7 +224,9 @@ final class CameraManager: NSObject, ObservableObject {
 
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyyMMdd_HHmmss"
-            let name = "segment_\(formatter.string(from: Date())).mov"
+            // 秒级时间戳同秒启停会撞名，加随机后缀避免覆盖上一段。
+            let suffix = String(UUID().uuidString.prefix(8)).lowercased()
+            let name = "segment_\(formatter.string(from: Date()))_\(suffix).mov"
             let url = self.recordingsDirectory.appendingPathComponent(name)
             self.currentFileName = name
             self.movieOutput.startRecording(to: url, recordingDelegate: self)
@@ -349,7 +353,14 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
         DispatchQueue.main.async {
             self.enforceStorageCap()
             if self.shouldContinueRecording {
-                self.startSegment()
+                if error != nil || size == 0 {
+                    // 中断/异常后延迟再续，避免会话未恢复时反复建删空文件。
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        if self.shouldContinueRecording { self.startSegment() }
+                    }
+                } else {
+                    self.startSegment()
+                }
             } else {
                 self.isRecording = false
                 self.currentFileName = nil

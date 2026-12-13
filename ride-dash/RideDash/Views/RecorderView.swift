@@ -53,6 +53,8 @@ struct RecorderView: View {
     }
 
     private func activate() {
+        // 不开这个，orientationDidChangeNotification 不保证触发，旋转后预览方向会过期。
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         cameraManager.configureAndStartSession()
         cameraManager.refreshRecordings()
         syncOrientation()

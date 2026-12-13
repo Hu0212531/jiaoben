@@ -304,6 +304,8 @@ struct MapScreenView: View {
             return
         }
         isPlanning = true
+        // 尝试时就记时间：规划持续失败（无网/Key 失效）时偏航检查不会每秒重试。
+        lastReplanTime = Date()
         defer { isPlanning = false }
         do {
             route = try await RouteService.planRoute(
@@ -474,12 +476,14 @@ struct MapViewRepresentable: UIViewRepresentable {
             let signature = [
                 "\(route.count)",
                 route.first.map { "\($0.latitude),\($0.longitude)" } ?? "-",
+                // 中间抽样点：起终点和点数相同但走向不同的重算路线也要能识别出变化。
+                route.isEmpty ? "-" : "\(route[route.count / 2].latitude),\(route[route.count / 2].longitude)",
                 route.last.map { "\($0.latitude),\($0.longitude)" } ?? "-",
                 destination.map { "\($0.latitude),\($0.longitude)" } ?? "-",
                 zones.map { "\($0.id)-\($0.radiusMeters)-\($0.isEnabled)" }.joined(separator: ",")
             ].joined(separator: "|")
             guard signature != lastSignature else { return }
-            let routeKey = signature.split(separator: "|").prefix(3).joined(separator: "|")
+            let routeKey = signature.split(separator: "|").prefix(4).joined(separator: "|")
             let routeChanged = routeKey != lastRouteKey
             lastRouteKey = routeKey
             lastSignature = signature

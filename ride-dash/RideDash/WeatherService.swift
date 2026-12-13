@@ -103,7 +103,8 @@ final class WeatherService: ObservableObject {
     }
 
     /// WMO weather code → 中文描述。
-    static func conditionText(code: Int) -> String {
+    /// nonisolated：WeatherSnapshot.conditionText 是非隔离上下文，会同步调用它。
+    nonisolated static func conditionText(code: Int) -> String {
         switch code {
         case 0: return "晴"
         case 1: return "大致晴朗"
@@ -132,7 +133,7 @@ final class WeatherService: ObservableObject {
         }
     }
 
-    static func symbolName(code: Int, isDay: Bool) -> String {
+    nonisolated static func symbolName(code: Int, isDay: Bool) -> String {
         switch code {
         case 0, 1: return isDay ? "sun.max.fill" : "moon.stars.fill"
         case 2: return isDay ? "cloud.sun.fill" : "cloud.moon.fill"
