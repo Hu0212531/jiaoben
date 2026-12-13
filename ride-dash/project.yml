@@ -1,0 +1,39 @@
+name: RideDash
+options:
+  bundleIdPrefix: com.hu0212531
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+targets:
+  RideDash:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: RideDash
+        excludes:
+          - "Info.plist"
+    settings:
+      base:
+        INFOPLIST_FILE: RideDash/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        PRODUCT_BUNDLE_IDENTIFIER: com.hu0212531.ridedash
+        PRODUCT_NAME: RideDash
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_PREVIEWS: NO
+
+schemes:
+  RideDash:
+    build:
+      targets:
+        RideDash: all
+    run:
+      config: Debug
+    archive:
+      config: Release
